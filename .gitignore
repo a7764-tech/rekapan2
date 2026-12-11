@@ -1,0 +1,15 @@
+# Dependencies and generated output
+node_modules/
+.next/
+out/
+build/
+.vercel/
+*.tsbuildinfo
+
+# Local environment variables (keep the template versioned)
+.env*
+!.env.example
+
+# Local SQLite backup (kept on this computer, not committed to Git).
+data/
+*.sqlite*
