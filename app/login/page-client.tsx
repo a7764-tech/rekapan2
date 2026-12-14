@@ -3,6 +3,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { passwordStrength } from "../../lib/finance";
+import { readJsonResponse } from "../../lib/http-response";
 
 export default function LoginClient() {
   const router = useRouter();
@@ -13,9 +14,21 @@ export default function LoginClient() {
   const [visible, setVisible] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    fetch("/api/auth/me").then((response) => response.json()).then((data) => {
-      if (data.user) router.replace("/");
-    }).catch(() => {});
+    fetch("/api/auth/me")
+      .then(async (response) => {
+        const data = await readJsonResponse<{ user?: unknown; message?: string }>(
+          response,
+          "Sesi akun tidak dapat diperiksa."
+        );
+        if (!response.ok) {
+          throw new Error(data.message || "Sesi akun tidak dapat diperiksa. Coba muat ulang halaman.");
+        }
+        if (data.user) router.replace("/");
+      })
+      .catch((error: unknown) => {
+        setMessage(error instanceof Error ? error.message : "Sesi akun tidak dapat diperiksa.");
+        setMessageType("error");
+      });
   }, [router]);
 
   function showMessage(text: string, type = "") {
@@ -67,12 +80,12 @@ export default function LoginClient() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username, password, remember })
       });
-      const data = await response.json();
+      const data = await readJsonResponse<{ message?: string }>(response, "Masuk gagal.");
       if (!response.ok) return showMessage(data.message || "Masuk gagal.", "error");
       await importLegacyTransactions(username);
       router.push("/");
-    } catch {
-      showMessage("Masuk gagal. Coba lagi.", "error");
+    } catch (error) {
+      showMessage(error instanceof Error ? error.message : "Masuk gagal. Coba lagi.", "error");
     } finally {
       setBusy(false);
     }
@@ -108,7 +121,7 @@ export default function LoginClient() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name, email, username, password })
       });
-      const data = await response.json();
+      const data = await readJsonResponse<{ message?: string }>(response, "Pendaftaran gagal.");
       if (!response.ok) return showMessage(data.message || "Pendaftaran gagal.", "error");
       await importLegacyTransactions(username);
       router.push("/");
@@ -132,10 +145,10 @@ export default function LoginClient() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email })
       });
-      const data = await response.json();
-      showMessage(data.message || "Permintaan pemulihan telah diproses.", "success");
-    } catch {
-      showMessage("Permintaan pemulihan gagal. Coba lagi.", "error");
+      const data = await readJsonResponse<{ message?: string }>(response, "Permintaan pemulihan gagal.");
+      showMessage(data.message || "Permintaan pemulihan telah diproses.", response.ok ? "success" : "error");
+    } catch (error) {
+      showMessage(error instanceof Error ? error.message : "Permintaan pemulihan gagal. Coba lagi.", "error");
     } finally {
       setBusy(false);
     }

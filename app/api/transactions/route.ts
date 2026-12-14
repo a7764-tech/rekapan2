@@ -1,5 +1,6 @@
 import { db } from "../../../lib/server/database";
 import { clientIp, getSessionUser, sameOrigin } from "../../../lib/server/auth";
+import type { AuthUser } from "../../../lib/server/auth";
 import { CATEGORIES, isValidDate, rupiahToCents } from "../../../lib/finance";
 import { MAX_TRANSACTION_REQUEST_BYTES, readJsonObject } from "../../../lib/server/request-body";
 
@@ -27,19 +28,37 @@ function mapRow(row: Row) {
   };
 }
 
+function databaseUnavailable(operation: string, error: unknown) {
+  console.error(`Transaction ${operation} failed.`, {
+    errorType: error instanceof Error ? error.name : "UnknownError"
+  });
+  return Response.json({
+    message: "Layanan transaksi belum siap. Periksa konfigurasi database dan log server."
+  }, { status: 503 });
+}
+
 export async function GET(request: Request) {
-  const user = await getSessionUser(request);
-  if (!user) return Response.json({ message: "Sesi tidak valid." }, { status: 401 });
-  const rows = await db.prepare(`
-    SELECT id, type, amount_cents, category_id, transaction_date, description, created_at
-    FROM transactions WHERE user_id = ? ORDER BY transaction_date DESC, created_at DESC
-  `).all(user.id) as Row[];
-  return Response.json({ transactions: rows.map(mapRow) });
+  try {
+    const user = await getSessionUser(request);
+    if (!user) return Response.json({ message: "Sesi tidak valid." }, { status: 401 });
+    const rows = await db.prepare(`
+      SELECT id, type, amount_cents, category_id, transaction_date, description, created_at
+      FROM transactions WHERE user_id = ? ORDER BY transaction_date DESC, created_at DESC
+    `).all(user.id) as Row[];
+    return Response.json({ transactions: rows.map(mapRow) });
+  } catch (error) {
+    return databaseUnavailable("lookup", error);
+  }
 }
 
 export async function POST(request: Request) {
   if (!sameOrigin(request)) return Response.json({ message: "Permintaan lintas asal ditolak." }, { status: 403 });
-  const user = await getSessionUser(request);
+  let user: AuthUser | null;
+  try {
+    user = await getSessionUser(request);
+  } catch (error) {
+    return databaseUnavailable("session lookup", error);
+  }
   if (!user) return Response.json({ message: "Sesi tidak valid." }, { status: 401 });
   const parsed = await readJsonObject<{ tipe?: unknown; jumlah?: unknown; id_kategori?: unknown; tanggal?: unknown; deskripsi?: unknown }>(
     request,
@@ -58,10 +77,14 @@ export async function POST(request: Request) {
   const id = crypto.randomUUID();
   const description = typeof body.deskripsi === "string" ? body.deskripsi.slice(0, 160) : "";
   const createdAt = new Date().toISOString();
-  await db.prepare(`
-    INSERT INTO transactions (id, user_id, type, amount_cents, category_id, transaction_date, description, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(id, user.id, type, cents, categoryId, transactionDate, description, createdAt);
+  try {
+    await db.prepare(`
+      INSERT INTO transactions (id, user_id, type, amount_cents, category_id, transaction_date, description, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, user.id, type, cents, categoryId, transactionDate, description, createdAt);
+  } catch (error) {
+    return databaseUnavailable("save", error);
+  }
   return Response.json({ transaction: mapRow({
     id, type, amount_cents: cents, category_id: categoryId, transaction_date: transactionDate, description, created_at: createdAt
   }) }, { status: 201 });

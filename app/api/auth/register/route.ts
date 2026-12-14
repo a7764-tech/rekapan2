@@ -25,26 +25,44 @@ export async function POST(request: Request) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return Response.json({ message: "Format email belum benar." }, { status: 400 });
   if (!/^[a-z0-9_]{3,20}$/.test(username)) return Response.json({ message: "Nama pengguna 3–20 karakter: huruf kecil, angka, atau garis bawah." }, { status: 400 });
   if (password.length < 8 || passwordStrength(password) < 2) return Response.json({ message: "Kata sandi minimal 8 karakter dan kombinasi huruf serta angka." }, { status: 400 });
-  if (await db.prepare("SELECT id FROM users WHERE username = ?").get(username)) return Response.json({ message: "Nama pengguna sudah dipakai." }, { status: 409 });
-  if (await db.prepare("SELECT id FROM users WHERE email = ?").get(email)) return Response.json({ message: "Email sudah terdaftar." }, { status: 409 });
-  const credentials = await hashPassword(password);
-  let userId: number | bigint;
   try {
+    if (await db.prepare("SELECT id FROM users WHERE username = ?").get(username)) {
+      return Response.json({ message: "Nama pengguna sudah dipakai." }, { status: 409 });
+    }
+    if (await db.prepare("SELECT id FROM users WHERE email = ?").get(email)) {
+      return Response.json({ message: "Email sudah terdaftar." }, { status: 409 });
+    }
+    const credentials = await hashPassword(password);
     const result = await db.prepare(
       "INSERT INTO users (username, name, email, password_salt, password_hash, created_at, email_verified) VALUES (?, ?, ?, ?, ?, ?, 1)"
     ).run(username, name, email, credentials.salt, credentials.hash, Date.now());
     if (result.lastInsertRowid === undefined) throw new Error("ID akun tidak terbentuk.");
-    userId = result.lastInsertRowid;
-  } catch {
-    return Response.json({ message: "Pendaftaran gagal. Coba lagi." }, { status: 500 });
+    const userId = Number(result.lastInsertRowid);
+    let token: string;
+    try {
+      token = await createSession(userId);
+    } catch (error) {
+      console.error("Account session creation failed after registration.", {
+        errorType: error instanceof Error ? error.name : "UnknownError"
+      });
+      return Response.json({
+        message: "Akun berhasil dibuat, tetapi sesi masuk belum dapat dibuat. Coba masuk dengan akun yang baru dibuat."
+      }, { status: 503 });
+    }
+    const cookie = `rekapan_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax${new URL(request.url).protocol === "https:" ? "; Secure" : ""}`;
+    return new Response(JSON.stringify({
+      message: "Akun berhasil dibuat. Anda sudah masuk.",
+      user: { id: userId, username, name, email }
+    }), {
+      status: 201,
+      headers: { "Content-Type": "application/json", "Set-Cookie": cookie }
+    });
+  } catch (error) {
+    console.error("Account registration failed.", {
+      errorType: error instanceof Error ? error.name : "UnknownError"
+    });
+    return Response.json({
+      message: "Pendaftaran belum dapat diproses. Periksa TURSO_DATABASE_URL, TURSO_AUTH_TOKEN, dan konfigurasi production wajib di README."
+    }, { status: 503 });
   }
-  const token = await createSession(Number(userId));
-  const cookie = `rekapan_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax${new URL(request.url).protocol === "https:" ? "; Secure" : ""}`;
-  return new Response(JSON.stringify({
-    message: "Akun berhasil dibuat. Anda sudah masuk.",
-    user: { id: Number(userId), username, name, email }
-  }), {
-    status: 201,
-    headers: { "Content-Type": "application/json", "Set-Cookie": cookie }
-  });
 }

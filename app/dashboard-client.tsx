@@ -3,6 +3,7 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { centsToDecimalString, escapeCsv, formatCents, passwordStrength, rupiahToCents } from "../lib/finance";
+import { readJsonResponse } from "../lib/http-response";
 
 type Transaction = {
   id: string;
@@ -83,14 +84,18 @@ export default function DashboardClient() {
     setMonthlyPeriod(localDateValue().slice(0, 7));
     Promise.all([fetch("/api/auth/me"), fetch("/api/transactions")])
       .then(async ([sessionResponse, transactionsResponse]) => {
-        const session = await sessionResponse.json();
+        const session = await readJsonResponse<{
+          user?: { name?: string; username?: string } | null;
+          message?: string;
+        }>(sessionResponse, "Sesi akun tidak dapat diperiksa.");
+        if (!sessionResponse.ok) throw new Error(session.message || "Sesi akun tidak dapat diperiksa.");
         if (!session.user) return router.replace("/login");
-        setAccountName(session.user.name || session.user.username);
-        if (!transactionsResponse.ok) {
-          const error = await transactionsResponse.json();
-          throw new Error(error.message || "Data transaksi tidak dapat dibaca.");
-        }
-        const data = await transactionsResponse.json();
+        setAccountName(session.user.name || session.user.username || "Pengguna");
+        const data = await readJsonResponse<{
+          transactions: Transaction[];
+          message?: string;
+        }>(transactionsResponse, "Data transaksi tidak dapat dibaca.");
+        if (!transactionsResponse.ok) throw new Error(data.message || "Data transaksi tidak dapat dibaca.");
         setTransactions(data.transactions);
       })
       .catch((error) => setStorageError(error instanceof Error ? error.message : "Data transaksi tidak dapat dibaca."));
@@ -124,8 +129,9 @@ export default function DashboardClient() {
   }, [transactions, search, typeFilter, monthFilter]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
+    const form = event.currentTarget;
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
+    const data = new FormData(form);
     const amount = String(data.get("amount") || "");
     const amountCents = rupiahToCents(amount);
     const date = String(data.get("date") || "");
@@ -150,11 +156,11 @@ export default function DashboardClient() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(transaction)
       });
-      const data = await response.json();
+      const data = await readJsonResponse<{ transaction: Transaction; message?: string }>(response, "Transaksi tidak dapat disimpan.");
       if (!response.ok) throw new Error(data.message || "Transaksi tidak dapat disimpan.");
       setTransactions((current) => [...current, data.transaction]);
       setStorageError("");
-      event.currentTarget.reset();
+      form.reset();
       setType("Pemasukan");
       setCategory("");
       setErrors({});
@@ -214,11 +220,11 @@ export default function DashboardClient() {
         headers: { "Content-Type": "application/json" },
         body: contents
       });
-      const result = await response.json();
+      const result = await readJsonResponse<{ imported: number; message?: string }>(response, "Pemulihan backup gagal.");
       if (!response.ok) throw new Error(result.message || "Pemulihan backup gagal.");
       const refreshed = await fetch("/api/transactions");
       if (!refreshed.ok) throw new Error("Backup pulih tetapi daftar transaksi gagal dimuat ulang.");
-      const transactionData = await refreshed.json();
+      const transactionData = await readJsonResponse<{ transactions: Transaction[] }>(refreshed, "Daftar transaksi gagal dimuat ulang.");
       setTransactions(transactionData.transactions);
       setStorageError("");
       showToast(`Backup dipulihkan: ${result.imported} transaksi.`);
@@ -236,7 +242,7 @@ export default function DashboardClient() {
       setTransactions((current) => current.filter((transaction) => transaction.id !== item.id));
       showToast("Transaksi berhasil dihapus.");
     } else {
-      const data = await response.json();
+      const data = await readJsonResponse<{ message?: string }>(response, "Transaksi tidak dapat dihapus.");
       setStorageError(data.message || "Transaksi tidak dapat dihapus.");
     }
   }
@@ -259,7 +265,11 @@ export default function DashboardClient() {
     try {
       const suffix = before ? `?before=${encodeURIComponent(before)}` : "";
       const response = await fetch(`/api/audit${suffix}`);
-      const result = await response.json() as { events: AuditEvent[]; nextCursor: string | null; message?: string };
+      const result = await readJsonResponse<{
+        events: AuditEvent[];
+        nextCursor: string | null;
+        message?: string;
+      }>(response, "Riwayat aktivitas tidak dapat dimuat.");
       if (!response.ok) throw new Error(result.message || "Riwayat aktivitas tidak dapat dimuat.");
       setAuditEvents((current) => before ? [...current, ...result.events] : result.events);
       setAuditCursor(result.nextCursor);
@@ -284,14 +294,15 @@ export default function DashboardClient() {
       setTransactions([]);
       showToast("Semua transaksi berhasil dihapus.");
     } else {
-      const data = await response.json();
+      const data = await readJsonResponse<{ message?: string }>(response, "Transaksi tidak dapat dihapus.");
       setStorageError(data.message || "Transaksi tidak dapat dihapus.");
     }
   }
 
   async function changePassword(event: FormEvent<HTMLFormElement>) {
+    const form = event.currentTarget;
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
+    const data = new FormData(form);
     const currentPassword = String(data.get("currentPassword") || "");
     const password = String(data.get("password") || "");
     const repeat = String(data.get("repeat") || "");
@@ -308,10 +319,10 @@ export default function DashboardClient() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ currentPassword, password })
     });
-    const result = await response.json();
+    const result = await readJsonResponse<{ message?: string }>(response, "Perubahan kata sandi gagal.");
     setPasswordMessage(result.message || "Perubahan kata sandi gagal.");
     if (response.ok) {
-      event.currentTarget.reset();
+      form.reset();
       setTimeout(() => router.push("/login"), 900);
     }
   }

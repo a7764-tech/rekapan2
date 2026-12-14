@@ -1,8 +1,37 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import test from "node:test";
+
+test("creates the local database directory before opening SQLite", () => {
+  const databaseModule = pathToFileURL(join(process.cwd(), "lib", "server", "database.ts")).href;
+  const workingDirectory = mkdtempSync(join(tmpdir(), "rekapan-local-db-test-"));
+  try {
+    const result = spawnSync(process.execPath, [
+      "--experimental-strip-types",
+      "--input-type=module",
+      "-e",
+      `const database = await import(${JSON.stringify(databaseModule)}); const row = await database.first("SELECT 1 AS ok"); if (Number(row?.ok) !== 1) process.exitCode = 1`
+    ], {
+      cwd: workingDirectory,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        NODE_ENV: "development",
+        TURSO_DATABASE_URL: "",
+        TURSO_AUTH_TOKEN: ""
+      }
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(existsSync(join(workingDirectory, "data", "rekapan.sqlite")), true);
+  } finally {
+    rmSync(workingDirectory, { recursive: true, force: true });
+  }
+});
 
 test("production refuses local SQLite and requires external archive configuration", () => {
   const databaseModule = pathToFileURL(join(process.cwd(), "lib", "server", "database.ts")).href;
@@ -10,7 +39,7 @@ test("production refuses local SQLite and requires external archive configuratio
       "--experimental-strip-types",
       "--input-type=module",
       "-e",
-      `await import(${JSON.stringify(databaseModule)})`
+      `const database = await import(${JSON.stringify(databaseModule)}); await database.first("SELECT 1 AS ok")`
     ], {
       cwd: process.cwd(),
       encoding: "utf8",

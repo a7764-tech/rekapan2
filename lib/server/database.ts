@@ -7,46 +7,44 @@ const remoteUrl = process.env.TURSO_DATABASE_URL;
 const authToken = process.env.TURSO_AUTH_TOKEN;
 const isRemoteDatabaseUrl = remoteUrl?.startsWith("libsql://") || remoteUrl?.startsWith("https://");
 
-if (
-  process.env.NODE_ENV === "production" &&
-  process.env.NEXT_PHASE !== "phase-production-build" &&
-  !isRemoteDatabaseUrl
-) {
-  throw new Error("TURSO_DATABASE_URL production harus berupa URL Turso/libSQL remote; SQLite lokal hanya tersedia untuk development.");
-}
-
-if (process.env.NODE_ENV === "production" && process.env.NEXT_PHASE !== "phase-production-build") {
-  archiveConfig();
-  if (!process.env.ARCHIVE_S3_BUCKET || !process.env.ARCHIVE_S3_KMS_KEY_ID || !process.env.AWS_REGION) {
-    throw new Error("AWS_REGION, ARCHIVE_S3_BUCKET, dan ARCHIVE_S3_KMS_KEY_ID wajib diatur di production.");
-  }
-  if (!process.env.CRON_SECRET || process.env.CRON_SECRET.length < 32) {
-    throw new Error("CRON_SECRET minimal 32 karakter wajib diatur di production.");
-  }
-  if (!process.env.SERVER_BACKUP_TOKEN || process.env.SERVER_BACKUP_TOKEN.length < 32) {
-    throw new Error("SERVER_BACKUP_TOKEN minimal 32 karakter wajib diatur di production.");
-  }
-  const trustedHops = Number(process.env.TRUSTED_PROXY_HOPS);
-  if (!Number.isSafeInteger(trustedHops) || trustedHops < 1) {
-    throw new Error("TRUSTED_PROXY_HOPS harus diatur sebagai bilangan bulat positif di production.");
-  }
-}
-
-if (remoteUrl && !authToken) {
-  throw new Error("TURSO_AUTH_TOKEN wajib diatur jika TURSO_DATABASE_URL digunakan.");
-}
-
-if (!remoteUrl) mkdirSync(join(process.cwd(), "data"), { recursive: true });
-
 const localFile = join(process.cwd(), "data", "rekapan.sqlite").replace(/\\/g, "/");
-const client = createClient({
-  url: remoteUrl || `file:${localFile}`,
-  authToken
-});
+let client: ReturnType<typeof createClient> | undefined;
 
 type Statement = { sql: string; args?: InValue[] };
 
 async function initialize() {
+  const isProductionRuntime = process.env.NODE_ENV === "production" &&
+    process.env.NEXT_PHASE !== "phase-production-build";
+  if (isProductionRuntime && !isRemoteDatabaseUrl) {
+    throw new Error("TURSO_DATABASE_URL production harus berupa URL Turso/libSQL remote; SQLite lokal hanya tersedia untuk development.");
+  }
+  if (isProductionRuntime) {
+    archiveConfig();
+    if (!process.env.ARCHIVE_S3_BUCKET || !process.env.ARCHIVE_S3_KMS_KEY_ID || !process.env.AWS_REGION) {
+      throw new Error("AWS_REGION, ARCHIVE_S3_BUCKET, dan ARCHIVE_S3_KMS_KEY_ID wajib diatur di production.");
+    }
+    if (!process.env.CRON_SECRET || process.env.CRON_SECRET.length < 32) {
+      throw new Error("CRON_SECRET minimal 32 karakter wajib diatur di production.");
+    }
+    if (!process.env.SERVER_BACKUP_TOKEN || process.env.SERVER_BACKUP_TOKEN.length < 32) {
+      throw new Error("SERVER_BACKUP_TOKEN minimal 32 karakter wajib diatur di production.");
+    }
+    const trustedHops = Number(process.env.TRUSTED_PROXY_HOPS);
+    if (!Number.isSafeInteger(trustedHops) || trustedHops < 1) {
+      throw new Error("TRUSTED_PROXY_HOPS harus diatur sebagai bilangan bulat positif di production.");
+    }
+  }
+  if (remoteUrl && !authToken) {
+    throw new Error("TURSO_AUTH_TOKEN wajib diatur jika TURSO_DATABASE_URL digunakan.");
+  }
+  if (!remoteUrl) mkdirSync(join(process.cwd(), "data"), { recursive: true });
+
+  client = createClient({
+    url: remoteUrl || `file:${localFile}`,
+    authToken
+  });
+  const database = client;
+
   const statements = [
     `CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -98,8 +96,8 @@ async function initialize() {
       externalized_at TEXT
     )`
   ];
-  await client.batch(statements, "write");
-  const columns = await client.execute("PRAGMA table_info(users)");
+  await database.batch(statements, "write");
+  const columns = await database.execute("PRAGMA table_info(users)");
   const names = new Set(columns.rows.map((row) => String(row.name)));
   const migrations: [string, string][] = [
     ["email_verified", "INTEGER NOT NULL DEFAULT 0"],
@@ -111,14 +109,14 @@ async function initialize() {
   for (const [name, definition] of migrations) {
     if (names.has(name)) continue;
     try {
-      await client.execute(`ALTER TABLE users ADD COLUMN ${name} ${definition}`);
+      await database.execute(`ALTER TABLE users ADD COLUMN ${name} ${definition}`);
     } catch (error) {
-      const currentColumns = await client.execute("PRAGMA table_info(users)");
+      const currentColumns = await database.execute("PRAGMA table_info(users)");
       const alreadyAdded = currentColumns.rows.some((row) => String(row.name) === name);
       if (!alreadyAdded) throw error;
     }
   }
-  const eventColumns = await client.execute("PRAGMA table_info(security_events)");
+  const eventColumns = await database.execute("PRAGMA table_info(security_events)");
   const eventNames = new Set(eventColumns.rows.map((row) => String(row.name)));
   for (const [name, definition] of [
     ["target_id", "TEXT"],
@@ -127,20 +125,30 @@ async function initialize() {
   ] as const) {
     if (eventNames.has(name)) continue;
     try {
-      await client.execute(`ALTER TABLE security_events ADD COLUMN ${name} ${definition}`);
+      await database.execute(`ALTER TABLE security_events ADD COLUMN ${name} ${definition}`);
     } catch (error) {
-      const currentColumns = await client.execute("PRAGMA table_info(security_events)");
+      const currentColumns = await database.execute("PRAGMA table_info(security_events)");
       const alreadyAdded = currentColumns.rows.some((row) => String(row.name) === name);
       if (!alreadyAdded) throw error;
     }
   }
-  await client.execute("CREATE INDEX IF NOT EXISTS idx_security_events_user_created ON security_events(user_id, created_at DESC)");
-  await client.execute(
+  await database.execute("CREATE INDEX IF NOT EXISTS idx_security_events_user_created ON security_events(user_id, created_at DESC)");
+  await database.execute(
     "UPDATE users SET email_verified = 1 WHERE email_verified = 0 AND email_verification_hash IS NULL"
   );
 }
 
-const initialized = initialize();
+let initialized: Promise<void> | undefined;
+
+function getClient() {
+  if (!client) throw new Error("Database client has not been initialized.");
+  return client;
+}
+
+function ensureInitialized() {
+  if (!initialized) initialized = initialize();
+  return initialized;
+}
 
 type SecurityEventRow = {
   id: number;
@@ -154,8 +162,9 @@ type SecurityEventRow = {
 
 async function flushSecurityEventOutbox(limit: number, throwOnFailure: boolean) {
   if (!process.env.ARCHIVE_S3_BUCKET) return { exported: 0, pending: null, skipped: true };
-  await initialized;
-  const rows = await client.execute({
+  await ensureInitialized();
+  const database = getClient();
+  const rows = await database.execute({
     sql: `SELECT id, user_id, event_type, ip, created_at, target_id, details
       FROM security_events WHERE externalized_at IS NULL ORDER BY id LIMIT ?`,
     args: [limit]
@@ -164,7 +173,7 @@ async function flushSecurityEventOutbox(limit: number, throwOnFailure: boolean) 
   for (const row of rows.rows as unknown as SecurityEventRow[]) {
     try {
       await putLockedJson("audit", row);
-      await client.execute({
+      await database.execute({
         sql: "UPDATE security_events SET externalized_at = ? WHERE id = ? AND externalized_at IS NULL",
         args: [new Date().toISOString(), row.id]
       });
@@ -175,7 +184,7 @@ async function flushSecurityEventOutbox(limit: number, throwOnFailure: boolean) 
       break;
     }
   }
-  const pending = await client.execute(
+  const pending = await database.execute(
     "SELECT COUNT(*) AS count FROM security_events WHERE externalized_at IS NULL"
   );
   return { exported, pending: Number(pending.rows[0]?.count || 0), skipped: false };
@@ -193,16 +202,16 @@ export async function flushPendingSecurityEvents(limit = 250) {
 }
 
 export async function pendingSecurityEventCount() {
-  await initialized;
-  const result = await client.execute(
+  await ensureInitialized();
+  const result = await getClient().execute(
     "SELECT COUNT(*) AS count FROM security_events WHERE externalized_at IS NULL"
   );
   return Number(result.rows[0]?.count || 0);
 }
 
 export async function execute(sql: string, args: InValue[] = []): Promise<ResultSet> {
-  await initialized;
-  const result = await client.execute({ sql, args });
+  await ensureInitialized();
+  const result = await getClient().execute({ sql, args });
   if (/\binsert\s+(?:or\s+\w+\s+)?into\s+security_events\b/i.test(sql)) {
     await tryFlushSecurityEvents();
   }
@@ -220,8 +229,8 @@ export async function all<T>(sql: string, args: InValue[] = []): Promise<T[]> {
 }
 
 export async function batch(statements: Statement[]) {
-  await initialized;
-  const result = await client.batch(statements, "write");
+  await ensureInitialized();
+  const result = await getClient().batch(statements, "write");
   if (statements.some(({ sql }) => /\binsert\s+(?:or\s+\w+\s+)?into\s+security_events\b/i.test(sql))) {
     await tryFlushSecurityEvents();
   }
@@ -233,8 +242,8 @@ export async function transaction(statements: Statement[]) {
 }
 
 export async function createReadSnapshot(): Promise<Transaction> {
-  await initialized;
-  return client.transaction("read");
+  await ensureInitialized();
+  return getClient().transaction("read");
 }
 
 export async function snapshotAll<T>(snapshot: Transaction, sql: string, args: InValue[] = []): Promise<T[]> {
