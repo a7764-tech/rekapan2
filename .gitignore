@@ -6,10 +6,9 @@ build/
 .vercel/
 *.tsbuildinfo
 
-# Local environment variables (keep the template versioned)
+# Local environment variables
 .env*
-!.env.example
 
-# Local SQLite backup (kept on this computer, not committed to Git).
+# Local data artifacts (never commit).
 data/
 *.sqlite*

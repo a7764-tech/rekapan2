@@ -1,18 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import {
+  loadTransactions,
+  TRANSACTIONS_STORAGE_KEY,
+  type Transaction
+} from "../../lib/browser-storage";
 import { formatCents } from "../../lib/finance";
-
-type Transaction = {
-  id: string;
-  tipe: "Pemasukan" | "Pengeluaran";
-  jumlah_sen: number;
-  id_kategori: string;
-  tanggal: string;
-  deskripsi: string;
-  dibuat_pada: string;
-};
 
 const CATEGORIES: Record<string, { label: string; type: "Pemasukan" | "Pengeluaran" }> = {
   penjualan: { label: "Penjualan", type: "Pemasukan" },
@@ -33,25 +27,31 @@ function currentMonth() {
 }
 
 export default function MonthlyClient() {
-  const router = useRouter();
-  const [accountName, setAccountName] = useState("Pengguna");
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [month, setMonth] = useState("");
   const [storageError, setStorageError] = useState("");
 
   useEffect(() => {
     setMonth(currentMonth());
-    Promise.all([fetch("/api/auth/me"), fetch("/api/transactions")])
-      .then(async ([sessionResponse, transactionsResponse]) => {
-        const session = await sessionResponse.json();
-        if (!session.user) return router.replace("/login");
-        setAccountName(session.user.name || session.user.username);
-        if (!transactionsResponse.ok) throw new Error("Data transaksi tidak dapat dibaca.");
-        const data = await transactionsResponse.json();
-        setTransactions(data.transactions);
-      })
-      .catch((error) => setStorageError(error instanceof Error ? error.message : "Data transaksi tidak dapat dibaca."));
-  }, [router]);
+    try {
+      setTransactions(loadTransactions(window.localStorage));
+    } catch (error) {
+      setStorageError(error instanceof Error ? error.message : "Data transaksi browser tidak dapat dibaca.");
+    }
+
+    function synchronizeStorage(event: StorageEvent) {
+      if (event.key !== TRANSACTIONS_STORAGE_KEY && event.key !== null) return;
+      try {
+        setTransactions(loadTransactions(window.localStorage));
+        setStorageError("");
+      } catch (error) {
+        setStorageError(error instanceof Error ? error.message : "Data transaksi browser tidak dapat dibaca.");
+      }
+    }
+
+    window.addEventListener("storage", synchronizeStorage);
+    return () => window.removeEventListener("storage", synchronizeStorage);
+  }, []);
 
   const selected = useMemo(() => transactions.filter((item) => item.tanggal.startsWith(month)), [transactions, month]);
   const income = selected.reduce((sum, item) => sum + (item.tipe === "Pemasukan" ? BigInt(item.jumlah_sen) : BigInt(0)), BigInt(0));
@@ -60,12 +60,6 @@ export default function MonthlyClient() {
   const monthLabel = month
     ? new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric" }).format(new Date(`${month}-01T00:00:00Z`))
     : "";
-
-  async function logoutAll() {
-    const response = await fetch("/api/auth/logout-all", { method: "POST" });
-    if (response.ok) router.push("/login");
-    else setStorageError("Tidak dapat mengeluarkan semua perangkat. Coba lagi.");
-  }
 
   const groups = useMemo(() => {
     const totals = new Map<string, { type: "Pemasukan" | "Pengeluaran"; category: string; count: number; total: bigint }>();
@@ -87,7 +81,7 @@ export default function MonthlyClient() {
     <div className="page-shell">
       <header className="topbar">
         <a className="brand" href="/"><span className="brand-mark">⌂</span><span className="brand-copy"><strong>rekapan<span>toko</span></strong><small>Rekapan keuangan sederhana</small></span></a>
-        <div className="monthly-header-actions"><a className="monthly-nav-link dashboard-link" href="/">← Kembali ke dashboard</a><div className="account-menu"><span className="account-name">{accountName}</span><button className="logout-button" type="button" onClick={logoutAll}>Keluar semua perangkat</button><button className="logout-button" type="button" onClick={async () => { await fetch("/api/auth/logout", { method: "POST" }); router.push("/login"); }}>Keluar</button></div></div>
+        <div className="monthly-header-actions"><a className="monthly-nav-link dashboard-link" href="/">← Kembali ke dashboard</a><span className="local-storage-badge">Data lokal browser</span></div>
       </header>
       <main>
         <section className="monthly-intro"><p className="eyebrow">LAPORAN KEUANGAN</p><h1>Rekapan <span>bulanan.</span></h1><p className="welcome-subtitle">Lihat pemasukan, pengeluaran, dan rincian transaksi pada bulan pilihanmu.</p></section>
@@ -103,7 +97,7 @@ export default function MonthlyClient() {
           <article className="panel report-panel"><div className="report-heading"><div><p className="eyebrow">AKTIVITAS</p><h2>Transaksi bulan terpilih</h2></div><span className="count-badge">{selected.length}</span></div><div className="report-transactions">{ordered.map((item) => { const incomeItem = item.tipe === "Pemasukan"; return <article className="report-transaction" key={item.id}><div className="report-transaction-main"><span className={`report-transaction-symbol ${incomeItem ? "income" : "expense"}`}>{incomeItem ? "↙" : "↗"}</span><div className="report-transaction-copy"><p className="report-transaction-title">{item.deskripsi || CATEGORIES[item.id_kategori].label}</p><p className="report-transaction-meta">{dateFormatter.format(new Date(`${item.tanggal}T00:00:00`))} · {CATEGORIES[item.id_kategori].label}</p></div></div><strong className={`report-transaction-amount ${incomeItem ? "income" : "expense"}`}>{incomeItem ? "+" : "−"} {formatCents(item.jumlah_sen)}</strong></article>; })}</div>{ordered.length === 0 && <p className="report-empty">Rekapan transaksi untuk periode ini akan tampil di sini.</p>}</article>
         </section>
       </main>
-      <footer className="page-footer"><span>Rekapan Toko</span><span>Rekapan dihitung dari database aplikasi.</span></footer>
+      <footer className="page-footer"><span>Rekapan Toko</span><span>Rekapan dihitung dari penyimpanan browser.</span></footer>
     </div>
   );
 }
